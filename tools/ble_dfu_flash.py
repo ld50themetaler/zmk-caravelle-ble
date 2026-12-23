@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
+import argparse
 import asyncio
 import json
 import struct
 import sys
+import time
 import zipfile
 import zlib
 from pathlib import Path
@@ -111,7 +113,14 @@ class DfuController:
         await self.client.write_gatt_char(DFU_PACKET_UUID, data, response=False)
 
 
-async def perform_dfu(zip_path: str, target_address: str = None):
+async def perform_dfu(
+    zip_path: str,
+    target_address: str = None,
+    packet_delay: float = 0.002,
+    prn: int = 0,
+    chunk_override: int = 0,
+    max_retries: int = 3,
+):
     print(f"=== Nordic Secure DFU OTA Tool ===")
     print(f"Package: {zip_path}")
     
@@ -132,16 +141,22 @@ async def perform_dfu(zip_path: str, target_address: str = None):
     print(f"  Init packet ({dat_filename}): {len(init_packet)} bytes")
     print(f"  Firmware image ({bin_filename}): {len(fw_image)} bytes")
 
-    # 2. デバイスの検出
+    # 2. デバイスの検出 (見つかるまでループ待機)
     if not target_address:
-        print("Scanning for 'DfuTarg' device...")
-        devices = await BleakScanner.discover(timeout=5.0, return_adv=True)
-        for d, adv in devices.values():
-            name = adv.local_name or d.name
-            if name and "DfuTarg" in name:
-                target_address = d.address
-                print(f"  Found DfuTarg at: {target_address} (RSSI: {adv.rssi})")
-                break
+        print("Scanning for 'DfuTarg' device (press Ctrl+C to cancel)...")
+        attempt = 0
+        while not target_address:
+            attempt += 1
+            devices = await BleakScanner.discover(timeout=3.0, return_adv=True)
+            for d, adv in devices.values():
+                name = adv.local_name or d.name
+                if name and "DfuTarg" in name:
+                    target_address = d.address
+                    print(f"\n  Found DfuTarg at: {target_address} (RSSI: {adv.rssi})")
+                    break
+            if not target_address:
+                sys.stdout.write(f"\r  Waiting for 'DfuTarg'... (scan #{attempt})")
+                sys.stdout.flush()
 
     if not target_address:
         print("Error: Could not find 'DfuTarg'. Please ensure device is in DFU mode.")
@@ -154,9 +169,20 @@ async def perform_dfu(zip_path: str, target_address: str = None):
         await client.start_notify(DFU_CONTROL_POINT_UUID, dfu.notification_handler)
         await asyncio.sleep(0.5)
 
-        # PRN = 0 (確認応答なしの連続送信モード)
-        print("Setting Packet Receipt Notification (PRN = 0)...")
-        await dfu.set_prn(0)
+        # PRN 設定 (デフォルト 0: ページ単位のCRC検証でフロー制御)
+        print(f"Setting Packet Receipt Notification (PRN = {prn})...")
+        await dfu.set_prn(prn)
+
+        # MTU サイズからペイロード長を自動決定 (S132 v3.0.0 は通常 23 -> 20B)
+        if chunk_override > 0:
+            chunk_size = chunk_override
+        else:
+            try:
+                mtu = client.mtu_size or 23
+                chunk_size = max(20, mtu - 3)
+            except Exception:
+                chunk_size = 20
+        print(f"  Using chunk_size={chunk_size} bytes, packet_delay={packet_delay}s")
 
         # ----------------------------------------------------
         # Step 1: Init Packet (Command Object) 送信
@@ -168,12 +194,11 @@ async def perform_dfu(zip_path: str, target_address: str = None):
         print(f"  Creating Command Object (size={len(init_packet)})...")
         await dfu.create_object(OBJ_COMMAND, len(init_packet))
 
-        # MTUサイズを考慮してパケット送信 (20バイトごと)
-        chunk_size = 20
         for i in range(0, len(init_packet), chunk_size):
             chunk = init_packet[i : i + chunk_size]
             await dfu.write_packet(chunk)
-            await asyncio.sleep(0.01)
+            if packet_delay > 0:
+                await asyncio.sleep(packet_delay)
 
         offset, crc = await dfu.calculate_crc()
         local_crc = zlib.crc32(init_packet) & 0xFFFFFFFF
@@ -194,31 +219,64 @@ async def perform_dfu(zip_path: str, target_address: str = None):
 
         total_size = len(fw_image)
         bytes_sent = 0
+        current_delay = packet_delay
+        t_start = time.monotonic()
 
-        # max_data_size (通常4096バイト) ごとにページ分割
+        # max_data_size (通常4096バイト) ごとにページ分割して送信＋CRC検証＋リトライ
         while bytes_sent < total_size:
             page_chunk = fw_image[bytes_sent : bytes_sent + max_data_size]
             page_len = len(page_chunk)
+            expected_offset = bytes_sent + page_len
+            local_crc = zlib.crc32(fw_image[:expected_offset]) & 0xFFFFFFFF
 
-            # print(f"  Writing page at offset {bytes_sent} (size: {page_len})...")
-            await dfu.create_object(OBJ_DATA, page_len)
+            page_ok = False
+            for attempt in range(1, max_retries + 1):
+                await dfu.create_object(OBJ_DATA, page_len)
 
-            # パケット送信 (MTU単位: 20バイト)
-            for j in range(0, page_len, chunk_size):
-                pkt = page_chunk[j : j + chunk_size]
-                await dfu.write_packet(pkt)
-                await asyncio.sleep(0.005)
+                for j in range(0, page_len, chunk_size):
+                    pkt = page_chunk[j : j + chunk_size]
+                    await dfu.write_packet(pkt)
+                    if current_delay > 0:
+                        await asyncio.sleep(current_delay)
 
-            bytes_sent += page_len
-            remote_offset, remote_crc = await dfu.calculate_crc()
-            local_crc = zlib.crc32(fw_image[:bytes_sent]) & 0xFFFFFFFF
+                remote_offset, remote_crc = await dfu.calculate_crc()
+                if remote_offset == expected_offset and remote_crc == local_crc:
+                    page_ok = True
+                    break
+
+                # パケット落ち等でCRC不一致の場合は少しだけウェイトを入れて再送
+                print(
+                    f"\n  [WARN] Page CRC mismatch at offset {bytes_sent} "
+                    f"(attempt {attempt}/{max_retries}: "
+                    f"remote={remote_offset}/0x{remote_crc:08X}, "
+                    f"local={expected_offset}/0x{local_crc:08X}). Retrying..."
+                )
+                current_delay = max(current_delay + 0.001, 0.001)
+                await asyncio.sleep(0.05)
+
+            if not page_ok:
+                raise RuntimeError(
+                    f"Failed to transfer page at offset {bytes_sent} after {max_retries} attempts"
+                )
+
+            bytes_sent = expected_offset
+            elapsed = time.monotonic() - t_start
+            speed = (bytes_sent / 1024.0) / elapsed if elapsed > 0 else 0.0
             percent = (bytes_sent / total_size) * 100
-            sys.stdout.write(f"\r  Progress: {bytes_sent}/{total_size} bytes ({percent:.1f}%) - CRC: OK")
+            sys.stdout.write(
+                f"\r  Progress: {bytes_sent}/{total_size} bytes ({percent:.1f}%) "
+                f"- {speed:.1f} KB/s - CRC: OK   "
+            )
             sys.stdout.flush()
 
             await dfu.execute()
 
-        print("\n\nAll firmware data sent and verified successfully!")
+        elapsed_total = time.monotonic() - t_start
+        avg_speed = (total_size / 1024.0) / elapsed_total if elapsed_total > 0 else 0.0
+        print(
+            f"\n\nAll firmware data sent and verified successfully in "
+            f"{elapsed_total:.1f}s ({avg_speed:.1f} KB/s)!"
+        )
         print("Waiting for device reboot...")
         await asyncio.sleep(2.0)
         print("=== OTA Update Completed Successfully! ===")
@@ -226,11 +284,45 @@ async def perform_dfu(zip_path: str, target_address: str = None):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        print("Usage: python ble_dfu_flash.py <path_to_ota_zip> [bluetooth_address]")
-        sys.exit(1)
+    parser = argparse.ArgumentParser(
+        description="Nordic Secure DFU OTA Flasher (fast mode with page CRC retry)"
+    )
+    parser.add_argument("zip_file", help="Path to OTA ZIP package")
+    parser.add_argument("address", nargs="?", default=None, help="Optional BLE address")
+    parser.add_argument(
+        "--delay",
+        type=float,
+        default=0.002,
+        help="Per-packet sleep in seconds (default: 0.002, auto-increases on CRC retry)",
+    )
+    parser.add_argument(
+        "--prn",
+        type=int,
+        default=0,
+        help="Packet Receipt Notification interval (default: 0)",
+    )
+    parser.add_argument(
+        "--chunk",
+        type=int,
+        default=0,
+        help="Override chunk size in bytes (default: 0 = auto from MTU)",
+    )
+    parser.add_argument(
+        "--retries",
+        type=int,
+        default=3,
+        help="Max retries per 4KB page on CRC mismatch (default: 3)",
+    )
+    args = parser.parse_args()
 
-    zip_file = sys.argv[1]
-    addr = sys.argv[2] if len(sys.argv) > 2 else None
-    success = asyncio.run(perform_dfu(zip_file, addr))
+    success = asyncio.run(
+        perform_dfu(
+            args.zip_file,
+            args.address,
+            packet_delay=args.delay,
+            prn=args.prn,
+            chunk_override=args.chunk,
+            max_retries=args.retries,
+        )
+    )
     sys.exit(0 if success else 1)
