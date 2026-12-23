@@ -277,10 +277,38 @@ async def perform_dfu(
             f"\n\nAll firmware data sent and verified successfully in "
             f"{elapsed_total:.1f}s ({avg_speed:.1f} KB/s)!"
         )
-        print("Waiting for device reboot...")
-        await asyncio.sleep(2.0)
-        print("=== OTA Update Completed Successfully! ===")
-        return True
+
+    print("Waiting for device reboot and flash copy/validation (6s)...")
+    await asyncio.sleep(6.0)
+
+    print("Verifying device exited DFU mode...")
+    devices = await BleakScanner.discover(timeout=4.0, return_adv=True)
+    still_dfu = False
+    app_seen = False
+    for d, adv in devices.values():
+        name = adv.local_name or d.name or ""
+        if d.address.upper() == target_address.upper() and "DfuTarg" in name:
+            still_dfu = True
+        if "Caravelle" in name:
+            app_seen = True
+
+    if still_dfu:
+        print(
+            f"  [WARN] {target_address} is STILL advertising as 'DfuTarg' after reboot.\n"
+            "  The firmware may have fallen back to DFU (e.g., low battery or copy incomplete).\n"
+            "  Try power-cycling the board, or replacing batteries and retrying OTA."
+        )
+        return False
+
+    if app_seen:
+        print("  Verified: 'Caravelle' is advertising!")
+    else:
+        print(
+            "  Verified: 'DfuTarg' is no longer advertising "
+            "(right peripheral connects silently to left central)."
+        )
+    print("=== OTA Update Completed Successfully! ===")
+    return True
 
 
 if __name__ == "__main__":
