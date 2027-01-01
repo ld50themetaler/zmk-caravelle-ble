@@ -2,14 +2,7 @@ name: Build Caravelle BLE ZMK Firmware
 
 on:
   push:
-    paths:
-      - 'config/**'
-      - 'build.yaml'
-      - 'tools/**'
-      - 'modules/**'
-      - 'scripts/**'
-      - '.github/workflows/**'
-      - 'RELEASE_NOTES.md'
+    branches: ['main']
     tags:
       - 'v*'
   workflow_dispatch:
@@ -29,14 +22,13 @@ jobs:
         continue-on-error: true
         with:
           path: |
-            modules/
-            tools/
+            modules/prospector-zmk-module/
             zephyr/
             bootloader/
             zmk/
-          key: ${{ runner.os }}-zmk-v2-${{ hashFiles('config/west.yml') }}
+          key: ${{ runner.os }}-zmk-v3-${{ hashFiles('config/west.yml') }}
           restore-keys: |
-            ${{ runner.os }}-zmk-v2-
+            ${{ runner.os }}-zmk-v3-
 
       - name: West Init
         run: |
@@ -135,7 +127,7 @@ jobs:
           name: caravelle_ble_firmware
           path: artifacts/
 
-      - name: Publish Pre-release
+      - name: Publish Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
@@ -145,6 +137,6 @@ jobs:
             artifacts/caravelle_left_central.bin
             artifacts/caravelle_right_peripheral.hex
             artifacts/caravelle_right_peripheral.bin
-          prerelease: true
+          prerelease: false
           name: Caravelle BLE ZMK Firmware ${{ github.ref_name }}
           body_path: RELEASE_NOTES.md
