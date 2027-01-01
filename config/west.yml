@@ -1,6 +1,6 @@
 manifest:
   version: "0.13"
-  
+
   # ZMK リポジトリのマニフェストを継承
   # (ZMK v0.3 は Zephyr 3.5 を使用、main は Zephyr 4.1 を使用)
   self:
@@ -11,13 +11,8 @@ manifest:
     # ZMK ファームウェアの main ブランチを使用
     - name: zmk
       remote: zmkfirmware
-      revision: v0.3.0
-      import: app/west.yml
-
-    - name: zmk-feature-non-lipo-battery-management
-      remote: ld50
       revision: main
-      path: modules/zmk-feature-non-lipo-battery-management
+      import: app/west.yml
 
     - name: prospector-zmk-module
       remote: prospector
@@ -28,7 +23,5 @@ manifest:
   remotes:
     - name: zmkfirmware
       url-base: https://github.com/zmkfirmware
-    - name: ld50
-      url-base: https://github.com/ld50themetaler
     - name: prospector
       url-base: https://github.com/t-ogura
