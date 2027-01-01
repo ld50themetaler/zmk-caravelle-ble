@@ -2,9 +2,6 @@
 
 if BOARD_CARAVELLE
 
-config BOARD
-	default "caravelle"
-
 config BT_CTLR
 	default BT
 
