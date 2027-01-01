@@ -111,6 +111,8 @@ Nordic 公式アプリを使用すると、安定して OTA アップデート�
 
 ## キーマップ構成・レイアウト図
 
+![キーマップ図](docs/keymap.svg)
+
 Caravelle BLE は左右合計 48 キー（各手 24 キー）の左右分割レイアウトです。  
 ベースレイヤー（Layer 0）は **Qwerty配列** と **Dvorak配列** の両方に対応しており、`config/caravelle.keymap` の先頭にある `#define USE_DVORAK_AS_DEFAULT` で切り替えが可能です。
 * `main` ブランチ: 一般公開用として **Qwerty配列** がデフォルト（`#define USE_DVORAK_AS_DEFAULT 0`）
