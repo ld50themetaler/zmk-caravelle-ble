@@ -11,7 +11,7 @@ manifest:
     # ZMK ファームウェアの main ブランチを使用
     - name: zmk
       remote: zmkfirmware
-      revision: main
+      revision: 603bc3c75759ae59ead26d7e772f91157833a2e8
       import: app/west.yml
 
     - name: prospector-zmk-module
