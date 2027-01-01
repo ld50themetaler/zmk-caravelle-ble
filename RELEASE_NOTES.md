@@ -37,6 +37,9 @@
    - ステータスアドバタイズのセントラル側（LEFT）指定を明示しました。
 4. **OTA 書き込みツールの改善**
    - `tools/ble_dfu_flash.py` に DfuTarg のスキャンリトライ、ページ CRC 検証とリトライ、再起動後の DFU モード離脱確認を追加しました。
+5. **ZMK Studio 周りの不具合修正**
+   - `&nordic_dfu` ビヘイビアに空のパラメータメタデータを公開し、ZMK Studio 上で割り当てできるようにしました。
+   - `CONFIG_ZMK_KEYBOARD_NAME="Caravelle BLE"` を設定し、ZMK Studio のヘッダーメニューが表示されるようにしました。
 
 ### メモリ使用量（参考）
 - 左手（Central）: Flash 約 74% / RAM 約 98%（nRF52832 の 64 KB SRAM に対して。静的割り当てのため実行時に増えることはありません）
